@@ -1,7 +1,4 @@
 # LiteRPG
-Zero-bloat RPG engine (Injuries, 6-Slot Pack, Money, 7 Skills &amp; Missions) built for F2P context limits and novel-style play. 0t dormant / ~12–50t active.
-
-# LiteRPG
 
 A zero-bloat, stack-safe RPG engine for AI Dungeon (**Injury + 6-Slot Pack + Money + 7-Skill Leveling + 1-Spotlight Missions**). Built for **F2P (2k–4k)** models, mobile iPad editing, and stacking cleanly alongside **Universal-Day-and-Bond-Tracker**, **StoryGuard**, and **ProseCraft**.
 
