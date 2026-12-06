@@ -1,0 +1,556 @@
+// ============================================================
+// LiteRPG v1.0 — Library
+// Lightweight Injury, 6-Slot Pack, Money, 7-Skill & Mission Mod
+// ============================================================
+
+const LRPG_SETTINGS_KEY = "rpg_settings";
+const LRPG_SHEET_KEY = "rpg_sheet";
+const LRPG_SETTINGS_TITLE = "RPG - Settings";
+const LRPG_SHEET_TITLE = "RPG - Sheet";
+const LRPG_SETTINGS_TYPE = "config";
+const LRPG_SHEET_TYPE = "rpg";
+
+const LRPG_SKILLS = ["Combat", "Stealth", "Craft", "Survival", "Mind", "Magic", "Tech"];
+const LRPG_XP_CURVE = [3, 5, 8, 12, 16]; // Lv 0->1, 1->2, 2->3, 3->4, 4->5
+const LRPG_CONDITIONS = ["Fine", "Bruised", "Wounded", "Critical"];
+
+const LRPG_GENRE_DEFAULTS = {
+  fantasy: { currency: "g", disabled: ["Tech"] },
+  scifi: { currency: "cr", disabled: ["Magic"] },
+  survival: { currency: "scrap", disabled: ["Magic", "Tech"] },
+  mashup: { currency: "$", disabled: [] },
+  custom: { currency: "$", disabled: [] }
+};
+
+const LRPG_DIFF_CONFIG = {
+  story: { mod: 1, pen: [0, 0, -1, -2], sleepHeal: "wounded" },
+  normal: { mod: 0, pen: [0, 0, -1, -2], sleepHeal: "bruised" },
+  hard: { mod: -1, pen: [0, -1, -2, -3], sleepHeal: "bruised" },
+  brutal: { mod: -2, pen: [0, -1, -2, -3], sleepHeal: "none" }
+};
+
+const LRPG_SKILL_ALIASES = {
+  combat: "Combat", com: "Combat", str: "Combat", fight: "Combat", atk: "Combat",
+  stealth: "Stealth", stl: "Stealth", dex: "Stealth", agi: "Stealth", sneak: "Stealth", rogue: "Stealth",
+  craft: "Craft", crf: "Craft", fix: "Craft", med: "Craft", heal: "Craft",
+  survival: "Survival", srv: "Survival", surv: "Survival",
+  mind: "Mind", mnd: "Mind", wit: "Mind", social: "Mind", cha: "Mind", per: "Mind",
+  magic: "Magic", mag: "Magic", arc: "Magic", spell: "Magic", mana: "Magic",
+  tech: "Tech", tec: "Tech", hack: "Tech", sci: "Tech"
+};
+
+const LRPG_SKILL_VERBS = {
+  Magic: /\b(cast|spell|chant|ritual|summon|hex|curse|ward|enchant|channel|conjure|arcane|mana)\b/i,
+  Tech: /\b(hack|override|decrypt|bypass|scan|calibrate|splice|program|pilot|interface|terminal|reboot|cyber)\b/i,
+  Stealth: /\b(sneak|hide|creep|stalk|pickpocket|lockpick|pick\s+(?:the\s+)?lock|slip\s+past|shadow|infiltrate|ambush)\b/i,
+  Craft: /\b(repair|fix|mend|bandage|stitch|brew|forge|smith|rig|disarm|barricade|tinker|treat\s+(?:the\s+)?wound)\b/i,
+  Survival: /\b(forage|hunt|track|scavenge|climb|swim|sprint|camp|ignite|endure|navigate|scale|leap|jump)\b/i,
+  Combat: /\b(slash|stab|shoot|fire|strike|punch|kick|block|parry|dodge|charge|brawl|wrestle|throw|swing|aim|attack)\b/i,
+  Mind: /\b(persuade|convince|lie|bluff|intimidate|barter|haggle|interrogate|investigate|decipher|inspect|recall|resist)\b/i
+};
+
+const LRPG_MED_REGEX = /\b(bandage|medkit|med|potion|salve|stim|herb|splint|antiseptic|elixir|painkiller)\b/i;
+const LRPG_GEAR_GATE_REGEX = /\b(bag|pack|backpack|pocket|pockets|inventory|gear|weapon|blade|gun|rifle|dagger|sword|armor|ammo|bullet|shell|torch|lantern|rope|key|draw|pull\s+out|equip|holster|sheathe|drop|give|hand\s+over|use|drink|eat|apply|search|loot|scavenge|buy|sell|pay|spend|bribe|shop|merchant|vendor|cost|price|afford|coin|gold|credit|credits|scrap|cash|money|wallet|purse|broke)\b/i;
+const LRPG_MISSION_GATE_REGEX = /\b(mission|quest|objective|task|job|contract|bounty|goal|target|progress|deadline|deliver|escort|retrieve|investigate|report\s+back)\b/i;
+const LRPG_SLEEP_REGEX = /\b(sleep|go\s+to\s+bed|rest\s+for\s+the\s+night|camp\s+for\s+the\s+night|make\s+camp|fall\s+asleep)\b/i;
+
+const LRPG_MIXED_COSTS = {
+  fantasy: ["drawing unwanted attention", "burning precious time", "straining yourself", "leaving your gear nicked or exposed", "making loud noise"],
+  scifi: ["burning extra power or ammo", "leaving a trace in local logs", "drawing nearby attention", "straining your suit or stamina", "costing precious seconds"],
+  survival: ["making loud noise", "draining stamina", "wearing down your gear", "costing precious daylight", "drawing nearby threats"],
+  mashup: ["drawing unwanted attention", "draining stamina or charge", "costing precious time", "putting gear at risk", "creating a complication"]
+};
+
+const LRPG_FAIL_TWISTS = {
+  fantasy: ["the situation escalates", "you leave yourself open to a hit", "your footing or tool slips", "the target gains the upper hand"],
+  scifi: ["alarms or hazards spike", "you take a hard impact or shock", "your tool/connection glitches out", "hostiles close the gap"],
+  survival: ["the threat closes in", "you take a nasty scrape or strain", "supplies or footing slip away", "conditions turn harsher"],
+  mashup: ["the situation worsens fast", "you take a setback or hit", "your tool slips or jams", "opposition seizes control"]
+};
+
+const LRPG_JOBS = {
+  fantasy: [
+    "Clear bandits from Old Mill [2] (+40, +Combat)",
+    "Recover stolen ledger from the Crypt [3] (+55, +Stealth)",
+    "Escort apothecary through Thornwood [2] (+35, Bandage (x2))",
+    "Seal the leaking shrine ward [2] (+45, +Magic)"
+  ],
+  scifi: [
+    "Salvage reactor core from Sector 4 [3] (+60, +Tech)",
+    "Decrypt corporate blackbox [2] (+50, +Tech)",
+    "Clear stalkers from Cargo Bay B [2] (+45, Medkit)",
+    "Smuggle data drive past dock security [3] (+70, +Stealth)"
+  ],
+  survival: [
+    "Scavenge medical cache at North Clinic [3] (+30, Bandage (x2))",
+    "Repair radio repeater on Ridge 2 [2] (+40, +Craft)",
+    "Track missing scout before nightfall [2] (+35, +Survival)",
+    "Secure fresh water filters from Depot [3] (+45, +Survival)"
+  ]
+};
+
+const LRPG_SETTINGS_DESC = [
+  "LiteRPG Settings — Edit values cleanly (Key: Value).",
+  "• Genre: Fantasy | Sci-Fi | Survival | Mashup | Custom",
+  "• Difficulty: Story (+1) | Normal (0) | Hard (-1) | Brutal (-2)",
+  "• Roll Mode: Auto | Tag-Only | Off",
+  "• Gear Mode: Keyword-Gated (0t dormant) | Always-On",
+  "• Mission Mode: Spotlight (1 active line) | Keyword-Gated",
+  "• Injury Auto-Scan: OFF | ON (watches AI Output for hits)",
+  "• Sleep Sync: ON | OFF (heals light injury on rest / morning)",
+  "• Currency: auto (or custom like g, cr, scrap, $)",
+  "• Disabled Skills: auto (or comma list e.g. Magic, Tech)",
+  "",
+  "COMMANDS (Type on their own line):",
+  "• /rpg or /help — Show sheet or command guide",
+  "• /hurt <wound> | /heal [wound|all] — Manage injuries",
+  "• /add <item> | /use <item> | /drop <item> — Manage 6-slot Pack",
+  "• /pay <n> | /earn <n> | /money <n> — Manage funds",
+  "• /quest <title> [steps] (Day X) (+n, +Skill, Item) — Add mission",
+  "• /focus <#|word> | /note <hint> | /step | /done [n] | /fail | /abandon",
+  "• /job | /accept — Roll & accept a random contract",
+  "• /diff <mode> | /genre <mode> | /reset",
+  "",
+  "INLINE ACTION BRACKETS (Optional inside Do/Story):",
+  "• [combat] [stealth] [craft] [survival] [mind] [magic] [tech]",
+  "• [easy] (+2) | [hard] (-2) | [noroll] (skip dice)"
+].join("\n");
+
+const LRPG_SHEET_DESC = [
+  "LiteRPG Sheet — Safe to tap-edit directly on iPad!",
+  "• Condition: Fine | Bruised | Wounded | Critical",
+  "• Pack items support stacks like Bandage (x2) and tool bonuses like Lockpicks [+Stealth] (+1 roll).",
+  "• Missions: * marks the 1 Active Spotlight. Format: *Title [1/3] | Next hint (Day 5) (+50, +Tech, Item)",
+  "• Skills grow Lv 0 -> 5 automatically (3/5/8/12/16 XP)."
+].join("\n");
+
+function lrpgDefaultSettingsEntry() {
+  return [
+    "Genre: Fantasy",
+    "Difficulty: Normal",
+    "Roll Mode: Auto",
+    "Gear Mode: Keyword-Gated",
+    "Mission Mode: Spotlight",
+    "Injury Auto-Scan: OFF",
+    "Sleep Sync: ON",
+    "Currency: auto",
+    "Max Slots: 6",
+    "Disabled Skills: auto",
+    "Starting Money: 0",
+    "Starting Pack: none"
+  ].join("\n");
+}
+
+function lrpgDefaultSheetEntry(startMoney, startPack) {
+  const money = Math.max(0, parseInt(startMoney, 10) || 0);
+  const pack = (startPack && !/^none$/i.test(startPack.trim())) ? startPack.trim() : "none";
+  const lines = [
+    "Condition: Fine",
+    "Wounds: none",
+    `Money: ${money}`,
+    `Pack: ${pack}`,
+    "Missions: none",
+    "Completed: 0"
+  ];
+  for (const s of LRPG_SKILLS) {
+    lines.push(`${s}: Lv 0 (0/3 XP)`);
+  }
+  return lines.join("\n");
+}
+
+function lrpgFindCardIndex(key, title) {
+  if (!Array.isArray(storyCards)) return -1;
+  return storyCards.findIndex(c => c && (c.keys === key || c.title === title));
+}
+
+function lrpgEnsureCard(key, title, entry, desc, type) {
+  let idx = lrpgFindCardIndex(key, title);
+  if (idx === -1 && typeof addStoryCard === "function") {
+    const res = addStoryCard(key, entry, type);
+    idx = (typeof res === "number" && res >= 0) ? res : lrpgFindCardIndex(key, title);
+  }
+  if (idx >= 0 && storyCards[idx]) {
+    if (!storyCards[idx].title) storyCards[idx].title = title;
+    if (!storyCards[idx].description) storyCards[idx].description = desc;
+    if (type && storyCards[idx].type !== type) {
+      storyCards[idx].type = type;
+      if (typeof updateStoryCard === "function") {
+        try {
+          updateStoryCard(idx, storyCards[idx].keys || key, storyCards[idx].entry || entry, type);
+        } catch (e) {}
+      }
+    }
+  }
+  return idx;
+}
+
+function lrpgSaveCard(idx, key, title, entry, desc, type) {
+  if (idx < 0 || !storyCards[idx]) return;
+  const cardType = type || (key === LRPG_SETTINGS_KEY ? LRPG_SETTINGS_TYPE : LRPG_SHEET_TYPE);
+  if (typeof updateStoryCard === "function") {
+    try {
+      updateStoryCard(idx, storyCards[idx].keys || key, entry, cardType);
+    } catch (e) {}
+  }
+  if (storyCards[idx]) {
+    storyCards[idx].entry = entry;
+    storyCards[idx].type = cardType;
+    storyCards[idx].title = storyCards[idx].title || title;
+    storyCards[idx].description = storyCards[idx].description || desc;
+  }
+}
+
+function lrpgParseKV(text) {
+  const map = {};
+  const lines = String(text || "").split(/\r?\n/);
+  for (const line of lines) {
+    const m = line.match(/^\s*([^:]+?)\s*:\s*(.*)$/);
+    if (m) map[m[1].trim().toLowerCase()] = m[2].trim();
+  }
+  return map;
+}
+
+function lrpgLoadConfig() {
+  const idx = lrpgEnsureCard(
+    LRPG_SETTINGS_KEY,
+    LRPG_SETTINGS_TITLE,
+    lrpgDefaultSettingsEntry(),
+    LRPG_SETTINGS_DESC,
+    LRPG_SETTINGS_TYPE
+  );
+  const raw = (idx >= 0 && storyCards[idx]) ? storyCards[idx].entry : lrpgDefaultSettingsEntry();
+  const kv = lrpgParseKV(raw);
+
+  const rawGenre = (kv["genre"] || "Fantasy").toLowerCase().replace(/[^a-z]/g, "");
+  const genre = LRPG_GENRE_DEFAULTS[rawGenre] ? rawGenre : "fantasy";
+  const gDef = LRPG_GENRE_DEFAULTS[genre];
+
+  const rawDiff = (kv["difficulty"] || "Normal").toLowerCase().trim();
+  const difficulty = LRPG_DIFF_CONFIG[rawDiff] ? rawDiff : "normal";
+
+  const rawRoll = (kv["roll mode"] || "Auto").toLowerCase();
+  const rollMode = rawRoll.includes("off") ? "off" : (rawRoll.includes("tag") ? "tag" : "auto");
+
+  const rawGear = (kv["gear mode"] || "Keyword-Gated").toLowerCase();
+  const gearMode = rawGear.includes("always") ? "always" : "gated";
+
+  const rawMission = (kv["mission mode"] || "Spotlight").toLowerCase();
+  const missionMode = rawMission.includes("gat") ? "gated" : "spotlight";
+
+  const injuryAutoScan = /^(on|true|yes)$/i.test(kv["injury auto-scan"] || "OFF");
+  const sleepSync = !/^(off|false|no)$/i.test(kv["sleep sync"] || "ON");
+
+  const rawCurr = (kv["currency"] || "auto").trim();
+  const currency = /^auto$/i.test(rawCurr) || !rawCurr ? gDef.currency : rawCurr;
+
+  const maxSlots = Math.min(12, Math.max(1, parseInt(kv["max slots"], 10) || 6));
+
+  const rawDisabled = (kv["disabled skills"] || "auto").trim();
+  let disabledSkills = [];
+  if (/^auto$/i.test(rawDisabled)) {
+    disabledSkills = gDef.disabled.slice();
+  } else if (!/^none$/i.test(rawDisabled) && rawDisabled !== "") {
+    disabledSkills = rawDisabled.split(",").map(s => LRPG_SKILL_ALIASES[s.trim().toLowerCase()] || s.trim()).filter(Boolean);
+  }
+
+  return {
+    idx,
+    genre,
+    difficulty,
+    rollMode,
+    gearMode,
+    missionMode,
+    injuryAutoScan,
+    sleepSync,
+    currency,
+    maxSlots,
+    disabledSkills,
+    startMoney: parseInt(kv["starting money"], 10) || 0,
+    startPack: kv["starting pack"] || "none"
+  };
+}
+
+function lrpgParseItem(raw) {
+  let s = String(raw || "").trim();
+  if (!s || /^none$/i.test(s)) return null;
+  let count = 1;
+  const cm = s.match(/\(x(\d+)\)/i);
+  if (cm) {
+    count = Math.max(1, parseInt(cm[1], 10) || 1);
+    s = s.replace(cm[0], "").trim();
+  }
+  let bonusSkill = null;
+  const bm = s.match(/\[\+\s*([a-z]+)\s*\]/i);
+  if (bm) {
+    bonusSkill = LRPG_SKILL_ALIASES[bm[1].toLowerCase()] || null;
+    s = s.replace(bm[0], "").trim();
+  }
+  s = s.replace(/\s{2,}/g, " ").trim();
+  if (!s) return null;
+  return { name: s, count, bonusSkill };
+}
+
+function lrpgFormatItem(item) {
+  let out = item.name;
+  if (item.bonusSkill) out += ` [+${item.bonusSkill}]`;
+  if (item.count > 1) out += ` (x${item.count})`;
+  return out;
+}
+
+function lrpgParseMission(raw) {
+  let s = String(raw || "").trim();
+  if (!s || /^none$/i.test(s)) return null;
+  const active = s.startsWith("*");
+  if (active) s = s.slice(1).trim();
+
+  let reward = "";
+  const rm = s.match(/\(\s*([+][^)]+)\)\s*$/);
+  if (rm) {
+    reward = rm[1].trim();
+    s = s.slice(0, rm.index).trim();
+  }
+
+  let dueDay = null;
+  const dm = s.match(/\(Day\s*(\d+)\)/i);
+  if (dm) {
+    dueDay = parseInt(dm[1], 10);
+    s = s.replace(dm[0], "").trim();
+  }
+
+  let hint = "";
+  const pipeIdx = s.indexOf("|");
+  if (pipeIdx >= 0) {
+    hint = s.slice(pipeIdx + 1).trim();
+    s = s.slice(0, pipeIdx).trim();
+  }
+
+  let step = 0, total = 0;
+  const sm = s.match(/\[(\d+)\/(\d+)\]/);
+  if (sm) {
+    step = parseInt(sm[1], 10) || 0;
+    total = Math.max(1, parseInt(sm[2], 10) || 1);
+    s = s.replace(sm[0], "").trim();
+  }
+
+  const title = s.replace(/\s{2,}/g, " ").trim();
+  if (!title) return null;
+  return { active, title, step, total, hint, dueDay, reward };
+}
+
+function lrpgFormatMission(m) {
+  let out = (m.active ? "*" : "") + m.title;
+  if (m.total > 0) out += ` [${m.step}/${m.total}]`;
+  if (m.hint) out += ` | ${m.hint}`;
+  if (m.dueDay !== null) out += ` (Day ${m.dueDay})`;
+  if (m.reward) out += ` (${m.reward})`;
+  return out;
+}
+
+function lrpgLoadSheet(cfg) {
+  const idx = lrpgEnsureCard(
+    LRPG_SHEET_KEY,
+    LRPG_SHEET_TITLE,
+    lrpgDefaultSheetEntry(cfg.startMoney, cfg.startPack),
+    LRPG_SHEET_DESC,
+    LRPG_SHEET_TYPE
+  );
+  const raw = (idx >= 0 && storyCards[idx]) ? storyCards[idx].entry : lrpgDefaultSheetEntry(0, "none");
+  const kv = lrpgParseKV(raw);
+
+  let condIdx = LRPG_CONDITIONS.findIndex(c => c.toLowerCase() === (kv["condition"] || "fine").toLowerCase());
+  if (condIdx < 0) condIdx = 0;
+
+  const rawWounds = kv["wounds"] || "none";
+  const wounds = /^none$/i.test(rawWounds) ? [] : rawWounds.split(",").map(w => w.trim()).filter(w => w && !/^none$/i.test(w));
+
+  const rawMoney = (kv["money"] || "0").replace(/[^\d-]/g, "");
+  const money = Math.max(0, parseInt(rawMoney, 10) || 0);
+
+  const rawPack = kv["pack"] || "none";
+  const pack = /^none$/i.test(rawPack) ? [] : rawPack.split(",").map(lrpgParseItem).filter(Boolean);
+
+  const rawMissions = kv["missions"] || "none";
+  const missions = /^none$/i.test(rawMissions) ? [] : rawMissions.split(";").map(lrpgParseMission).filter(Boolean);
+  if (missions.length > 0 && !missions.some(m => m.active)) missions[0].active = true;
+
+  const completed = Math.max(0, parseInt(kv["completed"], 10) || 0);
+
+  const skills = {};
+  for (const s of LRPG_SKILLS) {
+    const val = kv[s.toLowerCase()] || "Lv 0 (0/3 XP)";
+    const lm = val.match(/Lv\s*(\d+)/i);
+    const xm = val.match(/\((\d+)\s*\/\s*\d+/);
+    const lv = Math.min(5, Math.max(0, lm ? parseInt(lm[1], 10) : 0));
+    const xp = Math.max(0, xm ? parseInt(xm[1], 10) : 0);
+    skills[s] = { lv, xp };
+  }
+
+  return { idx, condIdx, wounds, money, pack, missions, completed, skills };
+}
+
+function lrpgSaveSheet(sheet) {
+  const lines = [
+    `Condition: ${LRPG_CONDITIONS[sheet.condIdx] || "Fine"}`,
+    `Wounds: ${sheet.wounds.length ? sheet.wounds.join(", ") : "none"}`,
+    `Money: ${sheet.money}`,
+    `Pack: ${sheet.pack.length ? sheet.pack.map(lrpgFormatItem).join(", ") : "none"}`,
+    `Missions: ${sheet.missions.length ? sheet.missions.map(lrpgFormatMission).join("; ") : "none"}`,
+    `Completed: ${sheet.completed}`
+  ];
+  for (const s of LRPG_SKILLS) {
+    const sk = sheet.skills[s] || { lv: 0, xp: 0 };
+    if (sk.lv >= 5) {
+      lines.push(`${s}: Lv 5 (MAX)`);
+    } else {
+      const need = LRPG_XP_CURVE[sk.lv] || 16;
+      lines.push(`${s}: Lv ${sk.lv} (${sk.xp}/${need} XP)`);
+    }
+  }
+  lrpgSaveCard(sheet.idx, LRPG_SHEET_KEY, LRPG_SHEET_TITLE, lines.join("\n"), LRPG_SHEET_DESC, LRPG_SHEET_TYPE);
+}
+
+function lrpgEnsureState() {
+  if (!state.lrpg || typeof state.lrpg !== "object") {
+    state.lrpg = {
+      activeHistLen: -1,
+      pendingInput: false,
+      turnCues: [],
+      snapshots: [],
+      twistIdx: 0,
+      lastSkill: "Combat",
+      lastDay: null,
+      lastPhase: null,
+      lastJob: null,
+      outputScanLen: -1
+    };
+  }
+  if (!Array.isArray(state.lrpg.snapshots)) state.lrpg.snapshots = [];
+  if (!Array.isArray(state.lrpg.turnCues)) state.lrpg.turnCues = [];
+  return state.lrpg;
+}
+
+function lrpgSnapshot(histLen, sheet) {
+  const st = lrpgEnsureState();
+  const copy = JSON.parse(JSON.stringify({
+    condIdx: sheet.condIdx,
+    wounds: sheet.wounds,
+    money: sheet.money,
+    pack: sheet.pack,
+    missions: sheet.missions,
+    completed: sheet.completed,
+    skills: sheet.skills
+  }));
+  const existing = st.snapshots.findIndex(s => s.histLen === histLen);
+  if (existing >= 0) st.snapshots[existing].data = copy;
+  else st.snapshots.push({ histLen, data: copy });
+  if (st.snapshots.length > 4) st.snapshots.shift();
+}
+
+function lrpgSyncUndo(histLen, cfg) {
+  const st = lrpgEnsureState();
+  if (st.activeHistLen >= 0 && histLen < st.activeHistLen && st.snapshots.length > 0) {
+    let best = null;
+    for (let i = st.snapshots.length - 1; i >= 0; i--) {
+      if (st.snapshots[i].histLen <= histLen) {
+        best = st.snapshots[i];
+        break;
+      }
+    }
+    if (best) {
+      const sheet = lrpgLoadSheet(cfg);
+      Object.assign(sheet, JSON.parse(JSON.stringify(best.data)));
+      lrpgSaveSheet(sheet);
+      st.snapshots = st.snapshots.filter(s => s.histLen <= histLen);
+      st.activeHistLen = histLen;
+      st.turnCues = [];
+      st.pendingInput = false;
+      return true;
+    }
+  }
+  return false;
+}
+
+function lrpgGrantXP(sheet, skill, amount) {
+  const sk = sheet.skills[skill];
+  if (!sk || sk.lv >= 5) return { leveled: false, lv: 5, xp: 0, need: 0 };
+  sk.xp += amount;
+  let leveled = false;
+  while (sk.lv < 5) {
+    const need = LRPG_XP_CURVE[sk.lv];
+    if (sk.xp >= need) {
+      sk.xp -= need;
+      sk.lv += 1;
+      leveled = true;
+    } else break;
+  }
+  if (sk.lv >= 5) sk.xp = 0;
+  const need = sk.lv < 5 ? LRPG_XP_CURVE[sk.lv] : 0;
+  return { leveled, lv: sk.lv, xp: sk.xp, need };
+}
+
+function lrpgAddPackItem(sheet, cfg, rawItem) {
+  const parsed = lrpgParseItem(rawItem);
+  if (!parsed) return { ok: false, msg: "Invalid item name." };
+  const idx = sheet.pack.findIndex(i => i.name.toLowerCase() === parsed.name.toLowerCase() && (i.bonusSkill || "") === (parsed.bonusSkill || ""));
+  if (idx >= 0) {
+    sheet.pack[idx].count += parsed.count;
+    return { ok: true, msg: `🎒 Added ${lrpgFormatItem(parsed)} (total x${sheet.pack[idx].count}).` };
+  }
+  if (sheet.pack.length >= cfg.maxSlots) {
+    return { ok: false, msg: `🎒 Pack full (${sheet.pack.length}/${cfg.maxSlots})! Drop an item first.` };
+  }
+  sheet.pack.push(parsed);
+  return { ok: true, msg: `🎒 Added ${lrpgFormatItem(parsed)} (${sheet.pack.length}/${cfg.maxSlots}).` };
+}
+
+function lrpgStepHeal(sheet, steps, woundTarget) {
+  let msgParts = [];
+  if (woundTarget && !/^all$/i.test(woundTarget)) {
+    const q = woundTarget.toLowerCase();
+    const wIdx = sheet.wounds.findIndex(w => w.toLowerCase().includes(q));
+    if (wIdx >= 0) msgParts.push(`cleared "${sheet.wounds.splice(wIdx, 1)[0]}"`);
+  } else if (/^all$/i.test(woundTarget || "")) {
+    sheet.wounds = [];
+    sheet.condIdx = 0;
+    return "🩹 Fully healed (Fine).";
+  } else if (sheet.wounds.length > 0) {
+    msgParts.push(`cleared "${sheet.wounds.shift()}"`);
+  }
+  const prev = sheet.condIdx;
+  sheet.condIdx = Math.max(0, sheet.condIdx - (steps || 1));
+  if (sheet.condIdx === 0 && !woundTarget) sheet.wounds = [];
+  if (sheet.condIdx < prev) msgParts.push(`${LRPG_CONDITIONS[prev]} → ${LRPG_CONDITIONS[sheet.condIdx]}`);
+  return msgParts.length ? `🩹 Healed (${msgParts.join(", ")}).` : "🩹 Already Fine.";
+}
+
+function lrpgGetPackLine(sheet, cfg) {
+  if (sheet.pack.length === 0 && sheet.money === 0) {
+    return `[Pack: empty | Funds: 0${cfg.currency} — broke]`;
+  }
+  const gearStr = sheet.pack.length
+    ? sheet.pack.map(i => i.name + (i.count > 1 ? ` (x${i.count})` : "")).join(", ")
+    : "empty";
+  const moneyStr = sheet.money > 0 ? `${sheet.money}${cfg.currency}` : `0${cfg.currency} — broke`;
+  return `[Pack (${sheet.pack.length}/${cfg.maxSlots}): ${gearStr} | ${moneyStr}]`;
+}
+
+function lrpgGetVitalsLine(sheet, cfg) {
+  if (sheet.condIdx <= 0 && sheet.wounds.length === 0) return "";
+  const pen = (LRPG_DIFF_CONFIG[cfg.difficulty] || LRPG_DIFF_CONFIG.normal).pen[sheet.condIdx] || 0;
+  const penStr = pen < 0 ? ` (${pen})` : "";
+  const wStr = sheet.wounds.length ? ` — ${sheet.wounds.join(", ")}` : "";
+  return `[Vitals: ${LRPG_CONDITIONS[sheet.condIdx]}${penStr}${wStr}]`;
+}
+
+function lrpgGetMissionLine(sheet, currentDay) {
+  const active = sheet.missions.find(m => m.active);
+  if (!active) return "";
+  let tag = "Mission";
+  if (active.dueDay !== null && typeof currentDay === "number") {
+    if (currentDay === active.dueDay) tag = "Mission (DUE TODAY)";
+    else if (currentDay > active.dueDay) tag = "Mission (OVERDUE)";
+  }
+  const prog = active.total > 0 ? ` (${active.step}/${active.total})` : "";
+  const hint = active.hint ? ` — ${active.hint}` : "";
+  return `[${tag}: ${active.title}${prog}${hint}]`;
+}
