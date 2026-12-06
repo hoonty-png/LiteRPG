@@ -1,0 +1,33 @@
+// ============================================================
+// LiteRPG v1.0 — Output
+// ============================================================
+
+const modifier = (text) => {
+  const safeHist = Array.isArray(history) ? history : [];
+  const cfg = lrpgLoadConfig();
+  const st = lrpgEnsureState();
+
+  if (!cfg.injuryAutoScan || !text) return { text };
+
+  // Prevent duplicate injury hits on Retry
+  if (st.outputScanLen === safeHist.length) return { text };
+  st.outputScanLen = safeHist.length;
+
+  const hitMatch = String(text).match(/\b(?:your|you\s+(?:are|get|feel|suffer|take))\b[^.!?]{0,45}\b(bleeding|sprained|fractured|broken\s+(?:arm|leg|rib|ribs|wrist|ankle)|slashed|stabbed|concussed|burned)\b/i);
+  if (!hitMatch) return { text };
+
+  const sheet = lrpgLoadSheet(cfg);
+  lrpgSnapshot(safeHist.length, sheet);
+  const woundLabel = hitMatch[1].toLowerCase();
+  sheet.condIdx = Math.min(3, sheet.condIdx + 1);
+  if (!sheet.wounds.some(w => w.toLowerCase() === woundLabel)) {
+    sheet.wounds.push(woundLabel);
+  }
+  lrpgSaveSheet(sheet);
+
+  const note = `🩹 Auto-logged: ${LRPG_CONDITIONS[sheet.condIdx]} (${woundLabel})`;
+  state.message = state.message ? `${state.message}\n${note}` : note;
+
+  return { text };
+};
+modifier(text);
