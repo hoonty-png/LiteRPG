@@ -1,0 +1,388 @@
+// ============================================================
+// LiteRPG v1.0 — Input
+// ============================================================
+
+const modifier = (text) => {
+  const safeHist = Array.isArray(history) ? history : [];
+  const cfg = lrpgLoadConfig();
+  const st = lrpgEnsureState();
+  lrpgSyncUndo(safeHist.length, cfg);
+
+  const sheet = lrpgLoadSheet(cfg);
+  const raw = String(text || "");
+
+  // Allow /commands even if player left Do mode on (> You /cmd)
+  const strippedCmd = raw.replace(/^\s*(?:>\s*(?:You\s+)?)?/i, "").trim();
+
+  // ----------------------------------------------------------
+  // 1. STANDALONE /COMMANDS
+  // ----------------------------------------------------------
+  const cmdMatch = strippedCmd.match(/^\/([a-z]+)(?:\s+([\s\S]+))?$/i);
+  if (cmdMatch) {
+    const cmd = cmdMatch[1].toLowerCase();
+    const arg = (cmdMatch[2] || "").replace(/\.$/, "").trim();
+    const cleanArg = (cmdMatch[2] || "").trim();
+
+    if (cmd === "rpg" || cmd === "stats" || cmd === "sheet" || cmd === "pack") {
+      const topSkills = LRPG_SKILLS.map(s => `${s} ${sheet.skills[s].lv}`).join(" · ");
+      const activeM = sheet.missions.find(m => m.active);
+      const mLine = activeM ? `🎯 ${activeM.title}${activeM.total ? ` [${activeM.step}/${activeM.total}]` : ""}` : "🎯 No active mission";
+      const packStr = sheet.pack.length ? sheet.pack.map(lrpgFormatItem).join(", ") : "Empty";
+      state.message = `🩹 ${LRPG_CONDITIONS[sheet.condIdx]}${sheet.wounds.length ? ` (${sheet.wounds.join(", ")})` : ""} | 💰 ${sheet.money}${cfg.currency}\n🎒 (${sheet.pack.length}/${cfg.maxSlots}): ${packStr}\n${mLine}\n📊 ${topSkills}`;
+      return { text: " ", stop: true };
+    }
+
+    if (cmd === "help") {
+      state.message = "Commands: /rpg · /hurt <w> · /heal [w|all] · /add <item> · /use <item> · /drop <item> · /pay <n> · /earn <n> · /quest <t> · /focus <#> · /note <h> · /step · /done [n] · /fail · /job · /accept · /diff <mode>";
+      return { text: " ", stop: true };
+    }
+
+    if (cmd === "hurt" || cmd === "dmg") {
+      lrpgSnapshot(safeHist.length, sheet);
+      sheet.condIdx = Math.min(3, sheet.condIdx + 1);
+      if (cleanArg) sheet.wounds.push(cleanArg);
+      lrpgSaveSheet(sheet);
+      state.message = `🩹 ${LRPG_CONDITIONS[sheet.condIdx]}${cleanArg ? `: ${cleanArg}` : ""}`;
+      return { text: " ", stop: true };
+    }
+
+    if (cmd === "heal" || cmd === "healed") {
+      lrpgSnapshot(safeHist.length, sheet);
+      const msg = lrpgStepHeal(sheet, 1, cleanArg);
+      lrpgSaveSheet(sheet);
+      state.message = msg;
+      return { text: " ", stop: true };
+    }
+
+    if (cmd === "add" || cmd === "take" || cmd === "loot") {
+      if (!cleanArg) { state.message = "Usage: /add <item name> (optional (x2) or [+Skill])"; return { text: " ", stop: true }; }
+      lrpgSnapshot(safeHist.length, sheet);
+      const res = lrpgAddPackItem(sheet, cfg, cleanArg);
+      lrpgSaveSheet(sheet);
+      state.message = res.msg;
+      return { text: " ", stop: true };
+    }
+
+    if (cmd === "use" || cmd === "drop") {
+      if (!cleanArg) { state.message = `Usage: /${cmd} <item name>`; return { text: " ", stop: true }; }
+      const q = cleanArg.toLowerCase();
+      const iIdx = sheet.pack.findIndex(i => i.name.toLowerCase().includes(q));
+      if (iIdx < 0) { state.message = `🎒 "${cleanArg}" not found in Pack.`; return { text: " ", stop: true }; }
+      lrpgSnapshot(safeHist.length, sheet);
+      const item = sheet.pack[iIdx];
+      let extra = "";
+      if (cmd === "use" && LRPG_MED_REGEX.test(item.name) && (sheet.condIdx > 0 || sheet.wounds.length > 0)) {
+        extra = " " + lrpgStepHeal(sheet, 1, "");
+      }
+      if (item.count > 1) {
+        item.count -= 1;
+        state.message = `🎒 ${cmd === "use" ? "Used" : "Dropped"} ${item.name} (x${item.count} left).${extra}`;
+      } else {
+        sheet.pack.splice(iIdx, 1);
+        state.message = `🎒 ${cmd === "use" ? "Used" : "Dropped"} ${item.name}.${extra}`;
+      }
+      lrpgSaveSheet(sheet);
+      return { text: " ", stop: true };
+    }
+
+    if (cmd === "pay" || cmd === "spend") {
+      const amt = Math.abs(parseInt(arg, 10) || 0);
+      if (!amt) { state.message = "Usage: /pay <amount>"; return { text: " ", stop: true }; }
+      if (sheet.money < amt) {
+        state.message = `❌ Not enough ${cfg.currency}! Have ${sheet.money}${cfg.currency}, need ${amt}${cfg.currency}.`;
+        return { text: " ", stop: true };
+      }
+      lrpgSnapshot(safeHist.length, sheet);
+      const oldM = sheet.money;
+      sheet.money -= amt;
+      lrpgSaveSheet(sheet);
+      state.message = `💰 Paid ${amt}${cfg.currency} (${oldM} → ${sheet.money}${cfg.currency}).`;
+      return { text: " ", stop: true };
+    }
+
+    if (cmd === "earn" || cmd === "gain" || cmd === "money") {
+      const mNum = arg.match(/^([+-]?\d+)$/);
+      if (!mNum) { state.message = `💰 Current Funds: ${sheet.money}${cfg.currency}. Usage: /earn 25 or /money 100`; return { text: " ", stop: true }; }
+      const val = parseInt(mNum[1], 10);
+      lrpgSnapshot(safeHist.length, sheet);
+      const oldM = sheet.money;
+      if (cmd === "money" && !/^[+-]/.test(arg)) sheet.money = Math.max(0, val);
+      else sheet.money = Math.max(0, sheet.money + val);
+      lrpgSaveSheet(sheet);
+      state.message = `💰 ${oldM}${cfg.currency} → ${sheet.money}${cfg.currency}`;
+      return { text: " ", stop: true };
+    }
+
+    if (cmd === "quest" || cmd === "mission") {
+      if (!cleanArg) { state.message = "Usage: /quest Title [3] (Day 5) (+50, +Skill, Item)"; return { text: " ", stop: true }; }
+      if (sheet.missions.length >= 4) { state.message = "🎯 Journal full (4/4)! Finish or /abandon a mission first."; return { text: " ", stop: true }; }
+      let norm = cleanArg.replace(/\[(\d+)\](?!\/)/, "[0/$1]");
+      const parsed = lrpgParseMission(norm);
+      if (!parsed) { state.message = "Invalid mission format."; return { text: " ", stop: true }; }
+      lrpgSnapshot(safeHist.length, sheet);
+      sheet.missions.forEach(m => { m.active = false; });
+      parsed.active = true;
+      sheet.missions.unshift(parsed);
+      lrpgSaveSheet(sheet);
+      state.message = `🎯 Active Mission: ${parsed.title}${parsed.total ? ` [0/${parsed.total}]` : ""}`;
+      return { text: " ", stop: true };
+    }
+
+    if (cmd === "focus") {
+      if (!sheet.missions.length) { state.message = "🎯 No missions tracked."; return { text: " ", stop: true }; }
+      let tIdx = -1;
+      if (/^\d+$/.test(arg)) tIdx = parseInt(arg, 10) - 1;
+      else tIdx = sheet.missions.findIndex(m => m.title.toLowerCase().includes(arg.toLowerCase()));
+      if (tIdx < 0 || tIdx >= sheet.missions.length) { state.message = `🎯 Mission "${cleanArg}" not found.`; return { text: " ", stop: true }; }
+      lrpgSnapshot(safeHist.length, sheet);
+      sheet.missions.forEach((m, i) => { m.active = (i === tIdx); });
+      lrpgSaveSheet(sheet);
+      state.message = `🎯 Focused: ${sheet.missions[tIdx].title}`;
+      return { text: " ", stop: true };
+    }
+
+    if (cmd === "note") {
+      const aIdx = sheet.missions.findIndex(m => m.active);
+      if (aIdx < 0) { state.message = "🎯 No active mission."; return { text: " ", stop: true }; }
+      lrpgSnapshot(safeHist.length, sheet);
+      sheet.missions[aIdx].hint = /^none$/i.test(cleanArg) ? "" : cleanArg;
+      lrpgSaveSheet(sheet);
+      state.message = cleanArg ? `🎯 Step note set: ${cleanArg}` : "🎯 Step note cleared.";
+      return { text: " ", stop: true };
+    }
+
+    if (cmd === "step" || cmd === "progress") {
+      const aIdx = sheet.missions.findIndex(m => m.active);
+      if (aIdx < 0) { state.message = "🎯 No active mission."; return { text: " ", stop: true }; }
+      lrpgSnapshot(safeHist.length, sheet);
+      const m = sheet.missions[aIdx];
+      if (m.total === 0) m.total = 1;
+      m.step = Math.min(m.total, m.step + 1);
+      lrpgSaveSheet(sheet);
+      state.message = m.step >= m.total ? `🎯 ${m.title} [${m.step}/${m.total}] — Ready! Type /done` : `🎯 Progress: ${m.title} [${m.step}/${m.total}]`;
+      return { text: " ", stop: true };
+    }
+
+    if (cmd === "done") {
+      const aIdx = sheet.missions.findIndex(m => m.active);
+      if (aIdx < 0) { state.message = "🎯 No active mission."; return { text: " ", stop: true }; }
+      lrpgSnapshot(safeHist.length, sheet);
+      const m = sheet.missions.splice(aIdx, 1)[0];
+      sheet.completed += 1;
+      if (sheet.missions.length > 0) sheet.missions[0].active = true;
+
+      let rewards = [];
+      const manualMoney = parseInt(arg, 10) || 0;
+      if (manualMoney > 0) {
+        sheet.money += manualMoney;
+        rewards.push(`+${manualMoney}${cfg.currency}`);
+      }
+      let xpGiven = false;
+      if (m.reward) {
+        for (const token of m.reward.split(",").map(x => x.trim()).filter(Boolean)) {
+          if (/^\+\d+$/.test(token) && !manualMoney) {
+            const g = parseInt(token.slice(1), 10);
+            sheet.money += g;
+            rewards.push(`+${g}${cfg.currency}`);
+          } else if (/^\+[a-z]+$/i.test(token)) {
+            const sk = LRPG_SKILL_ALIASES[token.slice(1).toLowerCase()];
+            if (sk) {
+              const r = lrpgGrantXP(sheet, sk, 2);
+              rewards.push(`+2 XP ${sk}${r.leveled ? ` (⬆️ Lv ${r.lv}!)` : ""}`);
+              xpGiven = true;
+            }
+          } else {
+            const addR = lrpgAddPackItem(sheet, cfg, token);
+            rewards.push(addR.ok ? `+${token}` : "Pack full");
+          }
+        }
+      }
+      if (!xpGiven && st.lastSkill) {
+        const r = lrpgGrantXP(sheet, st.lastSkill, 2);
+        rewards.push(`+2 XP ${st.lastSkill}${r.leveled ? ` (⬆️ Lv ${r.lv}!)` : ""}`);
+      }
+      lrpgSaveSheet(sheet);
+      st.turnCues = [`[Mission Completed: ${m.title}]`];
+      st.pendingInput = true;
+      state.message = `✅ Completed "${m.title}"${rewards.length ? ` | Rewards: ${rewards.join(", ")}` : ""}`;
+      return { text: " ", stop: true };
+    }
+
+    if (cmd === "fail" || cmd === "abandon") {
+      const aIdx = sheet.missions.findIndex(m => m.active);
+      if (aIdx < 0) { state.message = "🎯 No active mission."; return { text: " ", stop: true }; }
+      lrpgSnapshot(safeHist.length, sheet);
+      const m = sheet.missions.splice(aIdx, 1)[0];
+      if (sheet.missions.length > 0) sheet.missions[0].active = true;
+      lrpgSaveSheet(sheet);
+      if (cmd === "fail") {
+        st.turnCues = [`[Mission Failed: ${m.title} — deal with the fallout]`];
+        st.pendingInput = true;
+        state.message = `❌ Mission failed: "${m.title}".`;
+      } else {
+        state.message = `🗑️ Abandoned: "${m.title}".`;
+      }
+      return { text: " ", stop: true };
+    }
+
+    if (cmd === "job" || cmd === "bounty") {
+      const pool = LRPG_JOBS[cfg.genre] || LRPG_JOBS.fantasy;
+      const pick = pool[Math.floor(Math.random() * pool.length)];
+      st.lastJob = pick;
+      state.message = `📜 Contract: ${pick}\nType /accept to take it.`;
+      return { text: " ", stop: true };
+    }
+
+    if (cmd === "accept") {
+      if (!st.lastJob) { state.message = "📜 No pending contract. Type /job first."; return { text: " ", stop: true }; }
+      if (sheet.missions.length >= 4) { state.message = "🎯 Journal full (4/4)!"; return { text: " ", stop: true }; }
+      const parsed = lrpgParseMission(st.lastJob.replace(/\[(\d+)\](?!\/)/, "[0/$1]"));
+      lrpgSnapshot(safeHist.length, sheet);
+      sheet.missions.forEach(m => { m.active = false; });
+      parsed.active = true;
+      sheet.missions.unshift(parsed);
+      st.lastJob = null;
+      lrpgSaveSheet(sheet);
+      state.message = `🎯 Accepted: ${parsed.title}`;
+      return { text: " ", stop: true };
+    }
+
+    if (cmd === "diff" && LRPG_DIFF_CONFIG[arg.toLowerCase()]) {
+      const d = arg.toLowerCase();
+      const newEntry = storyCards[cfg.idx].entry.replace(/^Difficulty\s*:.*$/im, `Difficulty: ${d[0].toUpperCase() + d.slice(1)}`);
+      lrpgSaveCard(cfg.idx, LRPG_SETTINGS_KEY, LRPG_SETTINGS_TITLE, newEntry, LRPG_SETTINGS_DESC);
+      state.message = `⚙️ Difficulty set to ${d.toUpperCase()}.`;
+      return { text: " ", stop: true };
+    }
+
+    if (cmd === "genre" && LRPG_GENRE_DEFAULTS[arg.toLowerCase()]) {
+      const g = arg.toLowerCase();
+      const label = g === "scifi" ? "Sci-Fi" : g[0].toUpperCase() + g.slice(1);
+      const newEntry = storyCards[cfg.idx].entry.replace(/^Genre\s*:.*$/im, `Genre: ${label}`);
+      lrpgSaveCard(cfg.idx, LRPG_SETTINGS_KEY, LRPG_SETTINGS_TITLE, newEntry, LRPG_SETTINGS_DESC);
+      state.message = `⚙️ Genre set to ${label}.`;
+      return { text: " ", stop: true };
+    }
+
+    if (cmd === "reset") {
+      lrpgSnapshot(safeHist.length, sheet);
+      lrpgSaveCard(sheet.idx, LRPG_SHEET_KEY, LRPG_SHEET_TITLE, lrpgDefaultSheetEntry(cfg.startMoney, cfg.startPack), LRPG_SHEET_DESC);
+      st.turnCues = [];
+      state.message = "🔄 RPG Sheet reset to blank slate.";
+      return { text: " ", stop: true };
+    }
+  }
+
+  // ----------------------------------------------------------
+  // 2. NORMAL ACTION: CONTINUE GUARD, BRACKET TAGS & SKILL ROLL
+  // ----------------------------------------------------------
+  if (!raw.trim()) {
+    st.pendingInput = false;
+    return { text };
+  }
+
+  st.pendingInput = true;
+  st.turnCues = [];
+
+  // Sleep phrase detection (light backup alongside Day & Bond)
+  if (cfg.sleepSync && LRPG_SLEEP_REGEX.test(raw)) {
+    const rule = (LRPG_DIFF_CONFIG[cfg.difficulty] || LRPG_DIFF_CONFIG.normal).sleepHeal;
+    const cap = rule === "wounded" ? 2 : (rule === "bruised" ? 1 : 0);
+    if (sheet.condIdx > 0 && sheet.condIdx <= cap) {
+      lrpgSnapshot(safeHist.length, sheet);
+      lrpgStepHeal(sheet, 1, "");
+      lrpgSaveSheet(sheet);
+    }
+  }
+
+  let cleanText = raw;
+  let explicitSkill = null;
+  let tagDiffMod = 0;
+  let noRoll = false;
+
+  cleanText = cleanText.replace(/\s*\[([^\]]+)\]/gi, (full, inner) => {
+    const key = inner.trim().toLowerCase();
+    if (key === "noroll" || key === "safe") { noRoll = true; return ""; }
+    if (key === "easy") { tagDiffMod += 2; return ""; }
+    if (key === "hard") { tagDiffMod -= 2; return ""; }
+    if (key === "brutal") { tagDiffMod -= 3; return ""; }
+    if (LRPG_SKILL_ALIASES[key]) { explicitSkill = LRPG_SKILL_ALIASES[key]; return ""; }
+    return full;
+  }).trim();
+
+  if (!cleanText) cleanText = raw;
+
+  if (noRoll || cfg.rollMode === "off") {
+    return { text: cleanText };
+  }
+
+  let chosenSkill = explicitSkill;
+  if (!chosenSkill && cfg.rollMode === "auto") {
+    for (const s of ["Magic", "Tech", "Stealth", "Craft", "Survival", "Combat", "Mind"]) {
+      if (cfg.disabledSkills.includes(s)) continue;
+      if (LRPG_SKILL_VERBS[s].test(cleanText)) { chosenSkill = s; break; }
+    }
+    if (!chosenSkill && /\b(try|attempt)\b/i.test(cleanText)) {
+      chosenSkill = "Combat";
+    }
+  }
+
+  if (!chosenSkill) {
+    return { text: cleanText };
+  }
+
+  // Execute 2d6 + Skill + Difficulty + Injury + Tool Roll
+  lrpgSnapshot(safeHist.length, sheet);
+  st.lastSkill = chosenSkill;
+
+  const skLv = (sheet.skills[chosenSkill] && sheet.skills[chosenSkill].lv) || 0;
+  const diffCfg = LRPG_DIFF_CONFIG[cfg.difficulty] || LRPG_DIFF_CONFIG.normal;
+  const injPen = diffCfg.pen[sheet.condIdx] || 0;
+  const hasTool = sheet.pack.some(i => i.bonusSkill === chosenSkill);
+  const toolMod = hasTool ? 1 : 0;
+
+  const d1 = Math.floor(Math.random() * 6) + 1;
+  const d2 = Math.floor(Math.random() * 6) + 1;
+  const total = d1 + d2 + skLv + diffCfg.mod + injPen + toolMod + tagDiffMod;
+
+  const xpGain = total <= 6 ? 2 : 1;
+  const xpRes = lrpgGrantXP(sheet, chosenSkill, xpGain);
+  lrpgSaveSheet(sheet);
+
+  const gKey = LRPG_MIXED_COSTS[cfg.genre] ? cfg.genre : "mashup";
+  let tierLabel, cue;
+  if (total <= 6) {
+    tierLabel = "FAIL";
+    const twists = LRPG_FAIL_TWISTS[gKey];
+    const twist = twists[st.twistIdx % twists.length];
+    st.twistIdx += 1;
+    cue = `[Check: ${chosenSkill} Lv${skLv} → Fail (${twist})]`;
+  } else if (total <= 9) {
+    tierLabel = "MIXED";
+    const costs = LRPG_MIXED_COSTS[gKey];
+    const cost = costs[st.twistIdx % costs.length];
+    st.twistIdx += 1;
+    cue = `[Check: ${chosenSkill} Lv${skLv} → Mixed Success (succeeds, ${cost})]`;
+  } else {
+    tierLabel = "SUCCESS";
+    cue = `[Check: ${chosenSkill} Lv${skLv} → Clean Success]`;
+  }
+
+  st.turnCues.push(cue);
+  if (xpRes.leveled) {
+    st.turnCues.push(`[Skill Mastery: ${chosenSkill} reached Lv ${xpRes.lv} — noticeably smoother]`);
+  }
+
+  const mods = [];
+  if (skLv) mods.push(`+${skLv}`);
+  if (diffCfg.mod) mods.push(diffCfg.mod > 0 ? `+${diffCfg.mod}` : `${diffCfg.mod}`);
+  if (injPen) mods.push(`${injPen} inj`);
+  if (toolMod) mods.push(`+1 gear`);
+  if (tagDiffMod) mods.push(tagDiffMod > 0 ? `+${tagDiffMod}` : `${tagDiffMod}`);
+
+  const xpStr = xpRes.leveled ? `⬆️ ${chosenSkill} Lv ${xpRes.lv}!` : `+${xpGain} XP (${xpRes.xp}/${xpRes.need})`;
+  state.message = `🎲 ${chosenSkill} [${d1}+${d2}${mods.length ? " " + mods.join(" ") : ""}] = ${total} → ${tierLabel} | ${xpStr}`;
+
+  return { text: cleanText };
+};
+modifier(text);
