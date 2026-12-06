@@ -1,0 +1,96 @@
+// ============================================================
+// LiteRPG v1.0 — Context
+// ============================================================
+
+const modifier = (text) => {
+  const safeHist = Array.isArray(history) ? history : [];
+  const cfg = lrpgLoadConfig();
+  const st = lrpgEnsureState();
+
+  // Handle Undo/Erase before Retry check
+  const rewound = lrpgSyncUndo(safeHist.length, cfg);
+
+  // Detect fresh turn vs Retry vs Continue
+  if (st.pendingInput) {
+    st.activeHistLen = safeHist.length;
+    st.pendingInput = false;
+  } else if (!rewound && safeHist.length > st.activeHistLen) {
+    // Player hit Continue (empty turn) -> clear prior turn roll cue
+    st.activeHistLen = safeHist.length;
+    st.turnCues = [];
+  }
+  // Else: Retry (safeHist.length === st.activeHistLen) -> keep st.turnCues intact!
+
+  const sheet = lrpgLoadSheet(cfg);
+
+  // Day & Bond [STORY TIME: ...] synergy (zero shared-state plumbing)
+  let currentDay = null;
+  const timeMatch = text.match(/\[STORY TIME:([^\]]+)\]/i);
+  if (timeMatch) {
+    const tBlock = timeMatch[1];
+    const dm = tBlock.match(/\bDay\s+(\d+)\b/i);
+    if (dm) currentDay = parseInt(dm[1], 10);
+
+    const isMorning = /\b(Morning|Dawn)\b/i.test(tBlock);
+    const isNight = /\b(Night|Midnight|Late Night)\b/i.test(tBlock);
+    const curPhase = isMorning ? "morning" : (isNight ? "night" : null);
+
+    if (cfg.sleepSync && st.lastDay !== null && currentDay !== null) {
+      const sleptOvernight = (currentDay > st.lastDay) || (st.lastPhase === "night" && curPhase === "morning");
+      if (sleptOvernight && sheet.condIdx > 0) {
+        const rule = (LRPG_DIFF_CONFIG[cfg.difficulty] || LRPG_DIFF_CONFIG.normal).sleepHeal;
+        const cap = rule === "wounded" ? 2 : (rule === "bruised" ? 1 : 0);
+        if (sheet.condIdx <= cap) {
+          lrpgStepHeal(sheet, 1, "");
+          lrpgSaveSheet(sheet);
+        }
+      }
+    }
+    if (currentDay !== null) st.lastDay = currentDay;
+    if (curPhase) st.lastPhase = curPhase;
+  }
+
+  // Auto-throttle for 2k–3k models via info.maxChars
+  const isTightContext = info && typeof info.maxChars === "number" && info.maxChars > 0 && info.maxChars <= 10500;
+  const effGearMode = isTightContext ? "gated" : cfg.gearMode;
+  const effMissionMode = isTightContext ? "gated" : cfg.missionMode;
+
+  const recentSlice = safeHist.slice(-1).map(h => (h && h.text) ? h.text : "").join(" ");
+  const lines = [];
+
+  // 1. Vitals (0t when Fine)
+  const vLine = lrpgGetVitalsLine(sheet, cfg);
+  if (vLine) lines.push(vLine);
+
+  // 2. Pack & Money (0t unless Always-On or triggered)
+  if (effGearMode === "always" || LRPG_GEAR_GATE_REGEX.test(recentSlice)) {
+    lines.push(lrpgGetPackLine(sheet, cfg));
+  }
+
+  // 3. 1-Spotlight Mission (0t when none or gated)
+  if (sheet.missions.some(m => m.active)) {
+    if (effMissionMode === "spotlight" || LRPG_MISSION_GATE_REGEX.test(recentSlice)) {
+      const mLine = lrpgGetMissionLine(sheet, currentDay);
+      if (mLine) lines.push(mLine);
+    }
+  }
+
+  // 4. Turn-specific Skill Check / Completion cues
+  if (st.turnCues.length) {
+    lines.push(...st.turnCues);
+  }
+
+  if (!lines.length) return { text };
+
+  // Bottom-of-Context Splice (just before final player action line if present)
+  const block = lines.join("\n");
+  const lastNewline = text.trimEnd().lastIndexOf("\n");
+  if (lastNewline > 0) {
+    const tail = text.slice(lastNewline + 1).trim();
+    if (tail.startsWith(">") || tail.length < 280) {
+      return { text: `${text.slice(0, lastNewline)}\n${block}\n${text.slice(lastNewline + 1)}` };
+    }
+  }
+  return { text: `${text.trimEnd()}\n${block}\n` };
+};
+modifier(text);
